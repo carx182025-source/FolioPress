@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   deleteUser,
+  getRedirectResult,
   onAuthStateChanged,
   reauthenticateWithPopup,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -58,6 +60,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let unsubProfile: (() => void) | undefined;
     let unsubHistory: (() => void) | undefined;
+
+    void getRedirectResult(auth).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `Domain "${host}" is not authorized for Firebase Auth. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (err instanceof Error && !err.message.includes('popup-closed-by-user')) {
+        setAuthError(err.message);
+      }
+    });
 
     const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (unsubProfile) {
@@ -126,9 +140,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await signInWithPopup(auth, googleProvider);
       return true;
-    } catch (err) {
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
-      if (!msg.includes('popup-closed-by-user')) {
+
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return false;
+        } catch (redirectErr) {
+          const rMsg =
+            redirectErr instanceof Error ? redirectErr.message : 'Google Sign-In redirect failed';
+          setAuthError(rMsg);
+          return false;
+        }
+      }
+
+      if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `Domain "${host}" is not authorized for Firebase Auth. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/cancelled-popup-request' &&
+        !msg.includes('popup-closed-by-user')
+      ) {
         setAuthError(msg);
       }
       return false;
